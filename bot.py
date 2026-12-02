@@ -1,5 +1,6 @@
 import os
 import json
+import random
 from datetime import date, timedelta, time
 from zoneinfo import ZoneInfo
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
@@ -7,141 +8,361 @@ from telegram.ext import Application, CommandHandler, CallbackQueryHandler, Mess
 
 TOKEN = os.environ.get("TOKEN")
 TOTAL_DAYS = 365
-CHOOSING, ASKING_DAY = range(2)
 DB_FILE = "users.json"
+DIARY_FILE = "diary.json"
 
-# --- Сохранение данных ---
-def load_users():
-    if os.path.exists(DB_FILE):
-        with open(DB_FILE, "r") as f:
+# Список важных дат
+DATES_TEMPLATES = [
+    {"id": "bday", "name": "🎂 День рождения"},
+    {"id": "oath", "name": "🎖 Присяга"},
+    {"id": "together", "name": "❤️ Вы уже вместе"},
+    {"id": "meet", "name": "💌 День знакомства"}
+]
+
+# Шаблоны поздравлений
+MESSAGES = {
+    "🎂 День рождения": "🎂 *С Днем Рождения, {name}!* 🎉\nЖелаем тебе крепкого здоровья, удачи, и скорейшего возвращения домой! Мы очень тобой гордимся!",
+    "🎖 Присяга": "🎖 *Сегодня Присяга!*\nЭто очень важный день. Мы гордимся тобой и верим в тебя! Ты справишься! 💪",
+    "❤️ Вы уже вместе": "❤️ *С годовщиной ваших отношений!*\nЛюбовь сильнее любых расстояний. Вы обязательно будете вместе! ✨",
+    "💌 День знакомства": "💌 *С Днем знакомства вас!*\nПомнишь тот день? Это было начало чего-то прекрасного. Скучаем и ждем! ✨",
+}
+
+# Состояния диалога
+ASK_NAME, ASK_SERVICE_START, ASK_DAY_NUMBER, ASK_DATES, DIARY_MODE = range(5)
+
+# Загрузка данных
+def load_json(filename):
+    if os.path.exists(filename):
+        with open(filename, "r", encoding="utf-8") as f:
             return json.load(f)
     return {}
 
-def save_users():
-    with open(DB_FILE, "w") as f:
-        json.dump(user_start, f)
+def save_json(data, filename):
+    with open(filename, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
 
-user_start = load_users()
+user_data = load_json(DB_FILE)
+diary_data = load_json(DIARY_FILE)
 
-# --- Логика ---
+# Поддерживающие фразы
+QUOTES = [
+    "Каждый день приближает вас друг к другу. Держись! ❤️",
+    "Ты сильнее, чем думаешь. Скоро он вернется!",
+    "Время летит незаметно, когда ты ждешь его. Осталось совсем немного!",
+    "Скучать — это тоже проявление любви.",
+    "Пусть каждый новый день будет шагом к вашей встрече!",
+    "Ты справляешься лучше, чем думаешь. Я в тебя верю.",
+    "Его возвращение будет самым счастливым моментом для вас обоих.",
+    "Помни, что ты не одна(один). Мы всегда рядом.",
+    "Разлука закаляет чувства. Вы справитесь!",
+    "Держи голову высоко. Самое сложное уже позади.",
+]
+
 def progress_bar(done, total, length=12):
     filled = int(length * done / total)
     return "█" * filled + "░" * (length - filled)
 
-def make_countdown_text(start_date_str: str) -> str:
-    start_date = date.fromisoformat(start_date_str)
+def parse_date(date_str):
+    """Проверяет формат ДД.ММ.ГГГГ и возвращает date или None"""
+    try:
+        parts = date_str.split(".")
+        if len(parts) == 3:
+            day, month, year = map(int, parts)
+            return date(year, month, day)
+    except:
+        pass
+    return None
+
+def get_stats(user_id: str) -> str:
+    data = user_data.get(user_id)
+    if not data or "start" not in data: return "Напиши /start"
+
+    start_date = date.fromisoformat(data["start"])
     today = date.today()
     day_number = (today - start_date).days + 1
-    
-    # Правильный подсчет оставшихся дней (без +1)
-    days_left = TOTAL_DAYS - day_number 
+    days_left = TOTAL_DAYS - day_number
     if days_left < 0: days_left = 0
     
     dembel_date = start_date + timedelta(days=TOTAL_DAYS - 1)
     percent = min(100, int(day_number / TOTAL_DAYS * 100))
     bar = progress_bar(day_number, TOTAL_DAYS)
-    
-    if day_number > TOTAL_DAYS:
-        return f"🎉 Служба завершена!\n🎖 Дембель был {dembel_date.strftime('%d.%m.%Y')}"
-    
-    text = (f"🎖 Дембель: {dembel_date.strftime('%d.%m.%Y')}\n"
+
+    text = (f"🎖 Солдат: *{data.get('name', 'Боец')}*\n"
             f"📆 День службы: {day_number} из {TOTAL_DAYS}\n"
-            f"⏳ Осталось дней: {days_left}\n"
-            f"📊 Прогресс: {bar} {percent}%\n")
-    if day_number == TOTAL_DAYS: 
-        text += "\n🎉 Сегодня твой последний день службы!"
+            f"⏳ Осталось: *{days_left}* дней\n"
+            f"📊 Прогресс: {bar} {percent}%\n"
+            f"🎉 Дембель: {dembel_date.strftime('%d.%m.%Y')}")
     return text
 
+def get_main_keyboard():
+    keyboard = [
+        [InlineKeyboardButton("📊 Статистика", callback_data="stats")],
+        [InlineKeyboardButton("📅 Важные даты", callback_data="dates")],
+        [InlineKeyboardButton("📖 Дневник ожидания", callback_data="diary_menu")],
+        [InlineKeyboardButton("💌 Поддержка", callback_data="support")],
+        [InlineKeyboardButton("⚙️ Настройки", callback_data="settings")],
+    ]
+    return InlineKeyboardMarkup(keyboard)
+
+def get_back_keyboard(callback_data="back_to_menu"):
+    return InlineKeyboardMarkup([[InlineKeyboardButton("⬅️ Назад", callback_data=callback_data)]])
+
+# --- Старт ---
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = str(update.effective_user.id)
-    if user_id in user_start:
-        await update.message.reply_text(make_countdown_text(user_start[user_id]) + "\n\nСбросить: /reset")
+    if user_id in user_data and "start" in user_data[user_id]:
+        await update.message.reply_text(get_stats(user_id), parse_mode="Markdown", reply_markup=get_main_keyboard())
         return ConversationHandler.END
+
+    await update.message.reply_text("Привет! Я помогу тебе скоротать время ожидания.\n\nКак зовут твоего солдата?")
+    return ASK_NAME
+
+async def ask_name(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = str(update.effective_user.id)
+    name = update.message.text.strip().capitalize()
+    if user_id not in user_data: user_data[user_id] = {}
+    user_data[user_id]["name"] = name
+    save_json(user_data, DB_FILE)
+    
     keyboard = [[InlineKeyboardButton("🟢 Начало службы", callback_data="begin")],
                 [InlineKeyboardButton("🟡 Служба уже идёт", callback_data="ongoing")]]
-    await update.message.reply_text("Привет! Я считаю дни до дембеля (365 дней).\n\nВыбери вариант:", reply_markup=InlineKeyboardMarkup(keyboard))
-    return CHOOSING
+    await update.message.reply_text(f"Записал! Имя солдата: {name}.\n\nТеперь выбери вариант:", reply_markup=InlineKeyboardMarkup(keyboard))
+    return ASK_SERVICE_START
 
+async def ask_service_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    user_id = str(query.from_user.id)
+
+    if query.data == "begin":
+        user_data[user_id]["start"] = date.today().isoformat()
+        save_json(user_data, DB_FILE)
+        await query.edit_message_text("✅ Отсчёт начат с сегодняшнего дня!")
+        
+        # Переходим к датам
+        context.user_data['temp_dates'] = {}
+        context.user_data['date_index'] = 0
+        await context.bot.send_message(chat_id=user_id, text="Теперь давай запишем важные даты. Если какой-то даты нет — просто пропусти.")
+        await ask_next_date(user_id, context)
+        return ASK_DATES
+        
+    elif query.data == "ongoing":
+        await query.edit_message_text("Введи номер дня службы (например: 30):")
+        return ASK_DAY_NUMBER
+
+async def ask_day_number(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text = update.message.text.strip()
+    if not text.isdigit(): 
+        await update.message.reply_text("Введи число!")
+        return ASK_DAY_NUMBER
+    day_number = int(text)
+    if day_number < 1 or day_number > TOTAL_DAYS:
+        await update.message.reply_text(f"От 1 до {TOTAL_DAYS}!")
+        return ASK_DAY_NUMBER
+
+    start_date = date.today() - timedelta(days=day_number - 1)
+    user_id = str(update.effective_user.id)
+    user_data[user_id]["start"] = start_date.isoformat()
+    save_json(user_data, DB_FILE)
+
+    await update.message.reply_text("✅ Принято! Теперь давай запишем важные даты. Если какой-то даты нет — просто пропусти.")
+    
+    context.user_data['temp_dates'] = {}
+    context.user_data['date_index'] = 0
+    await ask_next_date(user_id, context)
+    return ASK_DATES
+
+async def ask_next_date(user_id, context):
+    index = context.user_data.get('date_index', 0)
+    if index < len(DATES_TEMPLATES):
+        template = DATES_TEMPLATES[index]
+        await context.bot.send_message(chat_id=user_id, 
+                                       text=f"Когда {template['name']}? Напиши в формате **ДД.ММ.ГГГГ** (например, `16.04.2024`):",
+                                       reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Пропустить ⏩", callback_data="skip_date")]]),
+                                       parse_mode="Markdown")
+    else:
+        # Все даты собраны
+        user_data[user_id]["dates"] = context.user_data.get('temp_dates', {})
+        save_json(user_data, DB_FILE)
+        await context.bot.send_message(chat_id=user_id, text="Все даты записаны! Вот твоя статистика:", reply_markup=get_main_keyboard())
+        await context.bot.send_message(chat_id=user_id, text=get_stats(user_id), parse_mode="Markdown")
+
+async def ask_dates(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = str(update.effective_user.id)
+    index = context.user_data.get('date_index', 0)
+    template = DATES_TEMPLATES[index]
+
+    if update.message:
+        text = update.message.text.strip()
+        parsed = parse_date(text)
+        if not parsed:
+            await update.message.reply_text("❌ *Введи дату правильно* (в формате ДД.ММ.ГГГГ, например 16.04.2024):", parse_mode="Markdown")
+            return ASK_DATES
+        
+        if 'temp_dates' not in context.user_data: context.user_data['temp_dates'] = {}
+        context.user_data['temp_dates'][template['name']] = text
+        await update.message.reply_text(f"✅ {template['name']}: {text}")
+
+    # Переход к следующей
+    context.user_data['date_index'] = index + 1
+    await ask_next_date(user_id, context)
+    
+    if context.user_data['date_index'] >= len(DATES_TEMPLATES):
+        return ConversationHandler.END
+    return ASK_DATES
+
+async def skip_date(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    context.user_data['date_index'] = context.user_data.get('date_index', 0) + 1
+    user_id = str(query.from_user.id)
+    
+    await query.edit_message_reply_markup(reply_markup=None) # Убираем кнопку пропуска
+    await ask_next_date(user_id, context)
+    
+    if context.user_data['date_index'] >= len(DATES_TEMPLATES):
+        return ConversationHandler.END
+    return ASK_DATES
+
+# --- Кнопки меню ---
 async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     await query.answer()
     user_id = str(query.from_user.id)
-    if query.data == "begin":
-        user_start[user_id] = date.today().isoformat()
-        save_users()
-        await query.edit_message_text("✅ Отсчёт начат с сегодняшнего дня.\n\n" + make_countdown_text(user_start[user_id]))
-        return ConversationHandler.END
-    elif query.data == "ongoing":
-        await query.edit_message_text("Введи номер дня службы (например: 30):\nОтменить: /cancel")
-        return ASKING_DAY
 
-async def ask_day(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    text = update.message.text.strip()
-    if not text.isdigit(): 
-        await update.message.reply_text("Введи число!")
-        return ASKING_DAY
-    day_number = int(text)
-    if day_number < 1 or day_number > TOTAL_DAYS:
-        await update.message.reply_text(f"От 1 до {TOTAL_DAYS}!")
-        return ASKING_DAY
-    start_date = date.today() - timedelta(days=day_number - 1)
+    if query.data == "stats":
+        await query.message.reply_text(get_stats(user_id), parse_mode="Markdown", reply_markup=get_back_keyboard())
+    elif query.data == "dates":
+        dates = user_data.get(user_id, {}).get("dates", {})
+        text = "📅 *Твои важные даты:*\n\n"
+        if not dates: text += "Пока пусто."
+        for name, d in dates.items():
+            text += f"{name}: *{d}*\n"
+        
+        # Экватор
+        if "start" in user_data.get(user_id, {}):
+            start_date = date.fromisoformat(user_data[user_id]["start"])
+            equator_date = start_date + timedelta(days=182)
+            text += f"🎉 Экватор службы: *{equator_date.strftime('%d.%m.%Y')}* (бот поздравит сам)\n"
+
+        await query.message.reply_text(text, parse_mode="Markdown", reply_markup=get_back_keyboard())
+    elif query.data == "support":
+        quote = random.choice(QUOTES)
+        await query.message.reply_text(f"💖 {quote}", reply_markup=get_back_keyboard())
+    elif query.data == "diary_menu":
+        keyboard = [
+            [InlineKeyboardButton("✍️ Написать запись", callback_data="diary_write")],
+            [InlineKeyboardButton("📖 Прочитать записи", callback_data="diary_read")],
+            [InlineKeyboardButton("⬅️ Назад", callback_data="back_to_menu")]
+        ]
+        await query.message.reply_text("📖 *Дневник ожидания*\nЧто хочешь сделать?", reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="Markdown")
+    elif query.data == "diary_write":
+        await query.message.reply_text("Напиши свою мысль, и я её сохраню:", reply_markup=get_back_keyboard())
+        return DIARY_MODE
+    elif query.data == "diary_read":
+        records = diary_data.get(user_id, [])
+        if not records:
+            await query.message.reply_text("Твой дневник пока пуст.", reply_markup=get_back_keyboard())
+        else:
+            text = "📖 *Твои записи:*\n\n"
+            for rec in records[-10:]:
+                text += f"📅 {rec['date']}:\n_{rec['text']}_\n\n"
+            await query.message.reply_text(text, parse_mode="Markdown", reply_markup=get_back_keyboard())
+    elif query.data == "settings":
+        # Показываем текущие настройки
+        name = user_data.get(user_id, {}).get("name", "не указано")
+        await query.message.reply_text(f"⚙️ *Настройки*\n\nИмя солдата: {name}\n\nДля сброса всех данных напиши /reset", reply_markup=get_back_keyboard(), parse_mode="Markdown")
+    elif query.data == "back_to_menu":
+        # Редактируем сообщение, убирая кнопку "назад", и добавляем главное меню
+        await query.message.edit_text("Главное меню:", reply_markup=get_main_keyboard())
+        return ConversationHandler.END
+
+async def handle_diary(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = str(update.effective_user.id)
-    user_start[user_id] = start_date.isoformat()
-    save_users()
-    await update.message.reply_text(f"✅ Принято!\n\n" + make_countdown_text(user_start[user_id]))
+    text = update.message.text
+    if user_id not in diary_data: diary_data[user_id] = []
+    
+    diary_data[user_id].append({"date": date.today().strftime("%d.%m.%Y"), "text": text})
+    save_json(diary_data, DIARY_FILE)
+    
+    quote = random.choice(QUOTES)
+    await update.message.reply_text(f"Запись сохранена! 🖋\n\n💖 {quote}", reply_markup=get_main_keyboard())
     return ConversationHandler.END
 
-async def days(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    user_id = str(update.effective_user.id)
-    if user_id in user_start:
-        await update.message.reply_text(make_countdown_text(user_start[user_id]))
-    else:
-        await update.message.reply_text("Напиши /start")
+# --- Ежедневная рассылка ---
+async def daily_broadcast(context: ContextTypes.DEFAULT_TYPE):
+    today = date.today()
+    today_str = today.strftime("%d.%m")
+    
+    for user_id, data in list(user_data.items()):
+        if "start" not in data: continue
+        
+        holiday_text = ""
+        
+        # 1. Проверяем пользовательские даты (ДР, Присяга и т.д.)
+        # ВАЖНО: теперь даты в формате ДД.ММ.ГГГГ, поэтому сравниваем только ДД.ММ
+        for name, d in data.get("dates", {}).items():
+            try:
+                d_day_month = ".".join(d.split(".")[:2]) # Берем только ДД.ММ
+                if d_day_month == today_str:
+                    template = MESSAGES.get(name, f"❤️ Сегодня важный день: {name}! Поздравляем!")
+                    text = template.format(name=data.get('name', 'Боец'))
+                    holiday_text += text + "\n\n"
+            except:
+                pass
+
+        start_date = date.fromisoformat(data["start"])
+        day_number = (today - start_date).days + 1
+        
+        # 2. Проверяем экватор
+        if day_number == 182:
+            holiday_text += "🎉 *Сегодня ЭКВАТОР твой службы!*\nПоловина пути пройдена! Так держать! 🚀\n\n"
+
+        if 1 <= day_number <= TOTAL_DAYS or holiday_text:
+            try:
+                quote = random.choice(QUOTES)
+                msg = f"☀️ Доброе утро!\n\n{holiday_text}"
+                if not holiday_text:
+                    msg += get_stats(user_id) + "\n\n"
+                msg += f"💖 {quote}"
+                
+                await context.bot.send_message(chat_id=int(user_id), text=msg, parse_mode="Markdown")
+            except:
+                pass
 
 async def reset(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = str(update.effective_user.id)
-    if user_id in user_start:
-        del user_start[user_id]
-        save_users()
-    await update.message.reply_text("Сброшено. Напиши /start")
+    user_data.pop(user_id, None)
+    save_json(user_data, DB_FILE)
+    await update.message.reply_text("Данные сброшены. Напиши /start заново.")
     return ConversationHandler.END
-
-async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("Отменено. Напиши /start")
-    return ConversationHandler.END
-
-# --- РАССЫЛКА В 6 УТРА ---
-async def daily_broadcast(context: ContextTypes.DEFAULT_TYPE):
-    today = date.today()
-    for user_id, start_date_str in list(user_start.items()):
-        start_date = date.fromisoformat(start_date_str)
-        day_number = (today - start_date).days + 1
-        if 1 <= day_number <= TOTAL_DAYS:
-            try:
-                await context.bot.send_message(
-                    chat_id=int(user_id), 
-                    text="☀️ Доброе утро! Сводка на сегодня:\n\n" + make_countdown_text(start_date_str)
-                )
-            except Exception:
-                pass
 
 def main():
     app = Application.builder().token(TOKEN).build()
-
-    # Ставим будильник на 06:00 по Москве
     moscow_tz = ZoneInfo("Europe/Moscow")
-    app.job_queue.run_daily(daily_broadcast, time=time(hour=6, minute=0, tzinfo=moscow_tz))
+    app.job_queue.run_daily(daily_broadcast, time=time(hour=9, minute=0, tzinfo=moscow_tz))
 
     conv = ConversationHandler(
         entry_points=[CommandHandler("start", start)],
-        states={CHOOSING: [CallbackQueryHandler(button_handler)], ASKING_DAY: [MessageHandler(filters.TEXT & ~filters.COMMAND, ask_day)]},
-        fallbacks=[CommandHandler("cancel", cancel), CommandHandler("reset", reset)],
+        states={
+            ASK_NAME: [MessageHandler(filters.TEXT & ~filters.COMMAND, ask_name)],
+            ASK_SERVICE_START: [CallbackQueryHandler(ask_service_start)],
+            ASK_DAY_NUMBER: [MessageHandler(filters.TEXT & ~filters.COMMAND, ask_day_number)],
+            ASK_DATES: [
+                MessageHandler(filters.TEXT & ~filters.COMMAND, ask_dates),
+                CallbackQueryHandler(skip_date, pattern="skip_date")
+            ],
+            DIARY_MODE: [MessageHandler(filters.TEXT & ~filters.COMMAND, handle_diary)],
+        },
+        fallbacks=[CommandHandler("reset", reset)],
+        allow_reentry=True
     )
-    app.add_handler(conv)
-    app.add_handler(CommandHandler("days", days))
-    app.add_handler(CommandHandler("reset", reset))
     
-    print("Бот запущен! Ждем 6 утра по МСК.")
+    app.add_handler(conv)
+    app.add_handler(CallbackQueryHandler(button_handler))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_diary))
+    
+    print("Бот запущен!")
     app.run_polling()
 
 if __name__ == "__main__":
