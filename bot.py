@@ -111,7 +111,6 @@ async def reset_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if user_id in user_data:
         del user_data[user_id]
         save_json(user_data, DB_FILE)
-    context.user_data.clear()
     await update.message.reply_text("🔄 Все данные сброшены. Напиши /start, чтобы начать заново.")
     return ConversationHandler.END
 
@@ -250,11 +249,14 @@ async def skip_date(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if context.user_data['date_index'] >= len(DATES_TEMPLATES): return ConversationHandler.END
     return ASK_DATES
 
-# --- Кнопки меню ---
+# --- Кнопки меню (ЖЕЛЕЗОБЕТОННАЯ ОБРАБОТКА) ---
 async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     await query.answer()
     user_id = str(query.from_user.id)
+
+    # Жестко сбрасываем состояния, чтобы бот вышел из любых диалогов (ввода дат/имени)
+    context.user_data['in_diary_mode'] = False 
 
     if query.data == "stats":
         await send_new_message(query, get_stats(user_id), reply_markup=get_back_keyboard())
@@ -280,8 +282,8 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         ]
         await send_new_message(query, "📖 *Дневник ожидания*\nЧто хочешь сделать?", reply_markup=InlineKeyboardMarkup(keyboard))
     elif query.data == "diary_write":
+        context.user_data['in_diary_mode'] = True # Включаем флаг!
         await send_new_message(query, "Напиши свою мысль, и я её сохраню:", reply_markup=get_back_keyboard())
-        return DIARY_MODE
     elif query.data == "diary_read":
         records = diary_data.get(user_id, [])
         if not records:
@@ -302,30 +304,34 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if user_id in user_data:
             del user_data[user_id]
             save_json(user_data, DB_FILE)
-        context.user_data.clear()
         await send_new_message(query, "🔄 Все данные удалены. Напиши /start, чтобы начать заново.")
-        return ConversationHandler.END
     elif query.data == "back_to_menu":
-        context.user_data.clear()
         await send_new_message(query, "Главное меню:", reply_markup=get_main_keyboard())
-        return ConversationHandler.END
 
-async def handle_diary(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not update.message or not update.message.text: return DIARY_MODE
+# Обработчик текста. Он смотрит на флаг, чтобы понять, куда сохранять текст.
+async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not update.message or not update.message.text: return
     
-    text = update.message.text.strip()
-    
-    if text.lower() in ["назад", "⬅️ назад", "back"]:
-        return DIARY_MODE
+    # Если бот в режиме дневника - сохраняем запись
+    if context.user_data.get('in_diary_mode'):
+        user_id = str(update.effective_user.id)
+        text = update.message.text.strip()
+        
+        if text.lower() in ["назад", "⬅️ назад", "back"]:
+            return
 
-    user_id = str(update.effective_user.id)
-    if user_id not in diary_data: diary_data[user_id] = []
-    diary_data[user_id].append({"date": date.today().strftime("%d.%m.%Y"), "text": text})
-    save_json(diary_data, DIARY_FILE)
-    
-    quote = random.choice(QUOTES)
-    await update.message.reply_text(f"Запись сохранена! 🖋\n\n💖 {quote}", reply_markup=get_main_keyboard())
-    return ConversationHandler.END
+        if user_id not in diary_data: diary_data[user_id] = []
+        diary_data[user_id].append({"date": date.today().strftime("%d.%m.%Y"), "text": text})
+        save_json(diary_data, DIARY_FILE)
+        
+        context.user_data['in_diary_mode'] = False
+        quote = random.choice(QUOTES)
+        await update.message.reply_text(f"Запись сохранена! 🖋\n\n💖 {quote}", reply_markup=get_main_keyboard())
+        return
+
+    # Если это обычный текст и бот не в дневнике, мы ничего не делаем (или можно переспросить)
+    # Но диалог настройки мы обрабатываем отдельно, поэтому сюда попадают только случайные сообщения.
+    await update.message.reply_text("Я тебя не понял. Воспользуйся кнопками меню ниже или напиши /start", reply_markup=get_main_keyboard())
 
 # --- Ежедневная рассылка ---
 async def daily_broadcast(context: ContextTypes.DEFAULT_TYPE):
@@ -361,6 +367,7 @@ def main():
     moscow_tz = ZoneInfo("Europe/Moscow")
     app.job_queue.run_daily(daily_broadcast, time=time(hour=9, minute=0, tzinfo=moscow_tz))
 
+    # Диалог ТОЛЬКО для настройки (имя, служба, даты)
     conv = ConversationHandler(
         entry_points=[CommandHandler("start", start)],
         states={
@@ -371,14 +378,18 @@ def main():
                 MessageHandler(filters.TEXT & ~filters.COMMAND, ask_dates),
                 CallbackQueryHandler(skip_date, pattern="skip_date")
             ],
-            DIARY_MODE: [MessageHandler(filters.TEXT & ~filters.COMMAND, handle_diary)],
         },
         fallbacks=[CommandHandler("reset", reset_command)],
         allow_reentry=True
     )
+    
+    # Добавляем обработчики в правильном порядке
     app.add_handler(conv)
     app.add_handler(CommandHandler("reset", reset_command))
+    
+    # Сначала кнопки (меню), потом текст (дневник)
     app.add_handler(CallbackQueryHandler(button_handler))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
     
     print("Бот запущен!")
     app.run_polling()
