@@ -315,7 +315,6 @@ async def handle_diary(update: Update, context: ContextTypes.DEFAULT_TYPE):
     
     text = update.message.text.strip()
     
-    # ЗАЩИТА: Если пользователь нажал кнопку "Назад", текст может быть "Назад", игнорируем его
     if text.lower() in ["назад", "⬅️ назад", "back"]:
         return DIARY_MODE
 
@@ -345,7 +344,7 @@ async def daily_broadcast(context: ContextTypes.DEFAULT_TYPE):
             except: pass
         start_date = date.fromisoformat(data["start"])
         day_number = (today - start_date).days + 1
-        if day_number == 183: # Экватор на 183-й день
+        if day_number == 183:
             holiday_text += "🎉 *Сегодня ЭКВАТОР твой службы!*\nПоловина пути пройдена! Так держать! 🚀\n\n"
         if 1 <= day_number <= TOTAL_DAYS or holiday_text:
             try:
@@ -377,7 +376,6 @@ def main():
         fallbacks=[CommandHandler("reset", reset_command)],
         allow_reentry=True
     )
-    
     app.add_handler(conv)
     app.add_handler(CommandHandler("reset", reset_command))
     app.add_handler(CallbackQueryHandler(button_handler))
