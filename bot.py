@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import Application, CommandHandler, CallbackQueryHandler, MessageHandler, filters, ContextTypes, ConversationHandler
 
-# Настройка логирования для отладки
+# Настройка логирования для отладки в Railway
 logging.basicConfig(format='%(asctime)s - %(name)s - %(levelname)s - %(message)s', level=logging.INFO)
 logger = logging.getLogger(__name__)
 
@@ -29,6 +29,7 @@ MESSAGES = {
     "💌 День знакомства": "💌 *С Днем знакомства вас!*\nПомнишь тот день? Это было начало чего-то прекрасного. Скучаем и ждем! ✨",
 }
 
+# Состояния диалога
 ASK_NAME, ASK_SERVICE_START, ASK_DAY_NUMBER, ASK_DATES = range(4)
 
 def load_json(filename):
@@ -106,6 +107,7 @@ def get_stats(user_id: str) -> str:
     return text
 
 def get_main_keyboard():
+    # ВАЖНО: Здесь больше нет кнопки дневника
     keyboard = [
         [InlineKeyboardButton("📊 Статистика", callback_data="stats")],
         [InlineKeyboardButton("📅 Важные даты", callback_data="dates")],
@@ -382,7 +384,7 @@ def main():
     app.add_handler(CommandHandler("reset", reset_command))
     app.add_handler(CallbackQueryHandler(button_handler))
     
-    logger.info("Бот запущен!")
+    logger.info("Бот запущен и готов к работе!")
     app.run_polling()
 
 if __name__ == "__main__":
