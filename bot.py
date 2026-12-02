@@ -63,11 +63,10 @@ def parse_date(date_str):
         if len(parts) == 3:
             day, month, year = map(int, parts)
             current_year = date.today().year
-            if year > current_year:
-                return None
-            return date(year, month, day)
-    except:
-        pass
+            if year > current_year: return None
+            try: return date(year, month, day)
+            except ValueError: return None
+    except: pass
     return None
 
 def get_stats(user_id: str) -> str:
@@ -101,12 +100,9 @@ def get_main_keyboard():
 def get_back_keyboard():
     return InlineKeyboardMarkup([[InlineKeyboardButton("⬅️ Назад", callback_data="back_to_menu")]])
 
-# --- Удаление сообщения с кнопками ---
 async def send_new_message(query, text, reply_markup=None):
-    try:
-        await query.message.delete()
-    except:
-        pass
+    try: await query.message.delete()
+    except: pass
     await query.message.chat.send_message(text, reply_markup=reply_markup, parse_mode="Markdown")
 
 # --- СБРОС ---
@@ -115,11 +111,13 @@ async def reset_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if user_id in user_data:
         del user_data[user_id]
         save_json(user_data, DB_FILE)
+    context.user_data.clear()
     await update.message.reply_text("🔄 Все данные сброшены. Напиши /start, чтобы начать заново.")
     return ConversationHandler.END
 
 # --- Старт ---
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not update.message: return
     user_id = str(update.effective_user.id)
     if user_id in user_data and "start" in user_data[user_id]:
         await update.message.reply_text(get_stats(user_id), parse_mode="Markdown", reply_markup=get_main_keyboard())
@@ -130,13 +128,13 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     return ASK_NAME
 
 async def ask_name(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not update.message or not update.message.text: return ASK_NAME
     user_id = str(update.effective_user.id)
     name = update.message.text.strip().capitalize()
     if user_id not in user_data: user_data[user_id] = {}
     user_data[user_id]["name"] = name
     save_json(user_data, DB_FILE)
     
-    # Удаляем предыдущий вопрос
     if 'last_bot_msg_id' in context.user_data:
         try: await context.bot.delete_message(chat_id=user_id, message_id=context.user_data['last_bot_msg_id'])
         except: pass
@@ -155,21 +153,19 @@ async def ask_service_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if query.data == "begin":
         user_data[user_id]["start"] = date.today().isoformat()
         save_json(user_data, DB_FILE)
-        
         msg = await query.edit_message_text("✅ Отсчёт начат с сегодняшнего дня!")
         context.user_data['last_bot_msg_id'] = msg.message_id
-        
         context.user_data['temp_dates'] = {}
         context.user_data['date_index'] = 0
         await ask_next_date(user_id, context)
         return ASK_DATES
-        
     elif query.data == "ongoing":
         msg = await query.edit_message_text("Введи номер дня службы (например: 30):")
         context.user_data['last_bot_msg_id'] = msg.message_id
         return ASK_DAY_NUMBER
 
 async def ask_day_number(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not update.message or not update.message.text: return ASK_DAY_NUMBER
     text = update.message.text.strip()
     user_id = str(update.effective_user.id)
     
@@ -181,7 +177,6 @@ async def ask_day_number(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(f"От 1 до {TOTAL_DAYS}!")
         return ASK_DAY_NUMBER
 
-    # Удаляем вопрос
     if 'last_bot_msg_id' in context.user_data:
         try: await context.bot.delete_message(chat_id=user_id, message_id=context.user_data['last_bot_msg_id'])
         except: pass
@@ -199,7 +194,6 @@ async def ask_next_date(user_id, context):
     index = context.user_data.get('date_index', 0)
     if index < len(DATES_TEMPLATES):
         template = DATES_TEMPLATES[index]
-        # Удаляем предыдущий вопрос
         if 'last_bot_msg_id' in context.user_data:
             try: await context.bot.delete_message(chat_id=user_id, message_id=context.user_data['last_bot_msg_id'])
             except: pass
@@ -214,37 +208,33 @@ async def ask_next_date(user_id, context):
         save_json(user_data, DB_FILE)
         await context.bot.send_message(chat_id=user_id, text="Все даты записаны! Вот твоя статистика:", reply_markup=get_main_keyboard())
         await context.bot.send_message(chat_id=user_id, text=get_stats(user_id), parse_mode="Markdown")
+        context.user_data.clear()
 
 async def ask_dates(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not update.message or not update.message.text: return ASK_DATES
     user_id = str(update.effective_user.id)
     index = context.user_data.get('date_index', 0)
     template = DATES_TEMPLATES[index]
 
-    if update.message:
-        text = update.message.text.strip()
-        parsed = parse_date(text)
-        if not parsed:
-            await update.message.reply_text("❌ *Ошибка!* Либо неверный формат (нужно ДД.ММ.ГГГГ, например 16.04.2000), либо год больше текущего.\n\nПопробуй снова:", parse_mode="Markdown")
-            return ASK_DATES
-        
-        # Удаляем вопрос и ответ
-        if 'last_bot_msg_id' in context.user_data:
-            try: await context.bot.delete_message(chat_id=user_id, message_id=context.user_data['last_bot_msg_id'])
-            except: pass
-        try: await update.message.delete()
+    text = update.message.text.strip()
+    parsed = parse_date(text)
+    if not parsed:
+        await update.message.reply_text("❌ *Ошибка!* Либо неверный формат (нужно ДД.ММ.ГГГГ, например 16.04.2000), либо год больше текущего, либо дата не существует.\n\nПопробуй снова:", parse_mode="Markdown")
+        return ASK_DATES
+    
+    if 'last_bot_msg_id' in context.user_data:
+        try: await context.bot.delete_message(chat_id=user_id, message_id=context.user_data['last_bot_msg_id'])
         except: pass
-        
-        if 'temp_dates' not in context.user_data: context.user_data['temp_dates'] = {}
-        context.user_data['temp_dates'][template['name']] = text
-        
-        msg = await context.bot.send_message(chat_id=user_id, text=f"✅ {template['name']}: {text}")
-        context.user_data['last_bot_msg_id'] = msg.message_id
+    
+    if 'temp_dates' not in context.user_data: context.user_data['temp_dates'] = {}
+    context.user_data['temp_dates'][template['name']] = text
+    msg = await context.bot.send_message(chat_id=user_id, text=f"✅ {template['name']}: {text}")
+    context.user_data['last_bot_msg_id'] = msg.message_id
 
     context.user_data['date_index'] = index + 1
     await ask_next_date(user_id, context)
     
-    if context.user_data['date_index'] >= len(DATES_TEMPLATES):
-        return ConversationHandler.END
+    if context.user_data['date_index'] >= len(DATES_TEMPLATES): return ConversationHandler.END
     return ASK_DATES
 
 async def skip_date(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -253,14 +243,11 @@ async def skip_date(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data['date_index'] = context.user_data.get('date_index', 0) + 1
     user_id = str(query.from_user.id)
     
-    # Удаляем старое сообщение с вопросом
     try: await query.message.delete()
     except: pass
-    
     await ask_next_date(user_id, context)
     
-    if context.user_data['date_index'] >= len(DATES_TEMPLATES):
-        return ConversationHandler.END
+    if context.user_data['date_index'] >= len(DATES_TEMPLATES): return ConversationHandler.END
     return ASK_DATES
 
 # --- Кнопки меню ---
@@ -315,20 +302,27 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if user_id in user_data:
             del user_data[user_id]
             save_json(user_data, DB_FILE)
+        context.user_data.clear()
         await send_new_message(query, "🔄 Все данные удалены. Напиши /start, чтобы начать заново.")
+        return ConversationHandler.END
     elif query.data == "back_to_menu":
+        context.user_data.clear()
         await send_new_message(query, "Главное меню:", reply_markup=get_main_keyboard())
         return ConversationHandler.END
 
 async def handle_diary(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not update.message or not update.message.text: return DIARY_MODE
+    
+    text = update.message.text.strip()
+    
+    # ЗАЩИТА: Если пользователь нажал кнопку "Назад", текст может быть "Назад", игнорируем его
+    if text.lower() in ["назад", "⬅️ назад", "back"]:
+        return DIARY_MODE
+
     user_id = str(update.effective_user.id)
-    text = update.message.text
     if user_id not in diary_data: diary_data[user_id] = []
     diary_data[user_id].append({"date": date.today().strftime("%d.%m.%Y"), "text": text})
     save_json(diary_data, DIARY_FILE)
-    
-    try: await update.message.delete()
-    except: pass
     
     quote = random.choice(QUOTES)
     await update.message.reply_text(f"Запись сохранена! 🖋\n\n💖 {quote}", reply_markup=get_main_keyboard())
@@ -351,7 +345,7 @@ async def daily_broadcast(context: ContextTypes.DEFAULT_TYPE):
             except: pass
         start_date = date.fromisoformat(data["start"])
         day_number = (today - start_date).days + 1
-        if day_number == 182:
+        if day_number == 183: # Экватор на 183-й день
             holiday_text += "🎉 *Сегодня ЭКВАТОР твой службы!*\nПоловина пути пройдена! Так держать! 🚀\n\n"
         if 1 <= day_number <= TOTAL_DAYS or holiday_text:
             try:
@@ -383,6 +377,7 @@ def main():
         fallbacks=[CommandHandler("reset", reset_command)],
         allow_reentry=True
     )
+    
     app.add_handler(conv)
     app.add_handler(CommandHandler("reset", reset_command))
     app.add_handler(CallbackQueryHandler(button_handler))
